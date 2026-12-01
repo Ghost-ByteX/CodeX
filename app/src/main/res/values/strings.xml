@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">CodeX Offline IDE</string>
+    <string name="developer_credit_short">Developed by Emon</string>
+    <string name="developer_credit_full">Developed By Emon</string>
+    <string name="developer_name">Emon</string>
+    <string name="developer_role">Android App Developer</string>
+    <string name="copyright_notice">© 2026 CodeX Offline IDE. All Rights Reserved.</string>
+</resources>

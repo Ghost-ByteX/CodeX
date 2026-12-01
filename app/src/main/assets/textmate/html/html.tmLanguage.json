@@ -1,0 +1,20 @@
+{
+  "name": "HTML",
+  "scopeName": "text.html.basic",
+  "patterns": [
+    { "name": "comment.block.html", "begin": "<!--", "end": "-->" },
+    { "name": "meta.tag.doctype.html", "match": "<!DOCTYPE[^>]*>" },
+    {
+      "name": "meta.tag.html",
+      "begin": "</?[A-Za-z][A-Za-z0-9\\-]*",
+      "beginCaptures": { "0": { "name": "entity.name.tag.html" } },
+      "end": "/?>",
+      "endCaptures": { "0": { "name": "punctuation.definition.tag.end.html" } },
+      "patterns": [
+        { "name": "entity.other.attribute-name.html", "match": "\\b[A-Za-z\\-:]+(?=\\s*=)" },
+        { "name": "string.quoted.double.html", "begin": "\"", "end": "\"" },
+        { "name": "string.quoted.single.html", "begin": "'", "end": "'" }
+      ]
+    }
+  ]
+}

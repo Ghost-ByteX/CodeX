@@ -1,0 +1,93 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Python",
+  "scopeName": "source.python",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#decorators" },
+    { "include": "#keywords" },
+    { "include": "#builtins" },
+    { "include": "#numbers" },
+    { "include": "#functions" },
+    { "include": "#classes" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.line.number-sign.python", "match": "#.*$" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        { "name": "string.quoted.triple.python", "begin": "\"\"\"", "end": "\"\"\"" },
+        { "name": "string.quoted.triple.python", "begin": "'''", "end": "'''" },
+        {
+          "name": "string.quoted.double.python",
+          "begin": "[fFrRbBuU]{0,2}\"",
+          "end": "\"",
+          "patterns": [{ "name": "constant.character.escape.python", "match": "\\\\." }]
+        },
+        {
+          "name": "string.quoted.single.python",
+          "begin": "[fFrRbBuU]{0,2}'",
+          "end": "'",
+          "patterns": [{ "name": "constant.character.escape.python", "match": "\\\\." }]
+        }
+      ]
+    },
+    "decorators": {
+      "patterns": [{ "name": "entity.name.function.decorator.python", "match": "@[A-Za-z_][A-Za-z0-9_\\.]*" }]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.flow.python",
+          "match": "\\b(if|elif|else|for|while|break|continue|return|yield|try|except|finally|raise|with|as|pass|match|case|async|await)\\b"
+        },
+        {
+          "name": "keyword.other.python",
+          "match": "\\b(def|class|import|from|global|nonlocal|lambda|assert|del|in|is|not|and|or)\\b"
+        },
+        {
+          "name": "constant.language.python",
+          "match": "\\b(True|False|None|self|cls)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.python",
+          "match": "\\b(print|input|len|range|int|float|str|bool|list|dict|set|tuple|open|type|isinstance|enumerate|zip|map|filter|sorted|sum|min|max|abs|round|dir|help|id|repr|format|super|property|staticmethod|classmethod)\\b"
+        },
+        {
+          "name": "support.type.exception.python",
+          "match": "\\b(Exception|ValueError|TypeError|KeyError|IndexError|RuntimeError|FileNotFoundError|ZeroDivisionError|KeyboardInterrupt)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.python", "match": "\\b(0x[0-9a-fA-F_]+|0b[01_]+|0o[0-7_]+|[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?)\\b" }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        { "name": "entity.name.function.python", "match": "(?<=def\\s)[A-Za-z_][A-Za-z0-9_]*" },
+        { "name": "entity.name.function.call.python", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()" }
+      ]
+    },
+    "classes": {
+      "patterns": [
+        { "name": "entity.name.type.class.python", "match": "(?<=class\\s)[A-Za-z_][A-Za-z0-9_]*" }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.python", "match": "(==|!=|<=|>=|->|:=|\\*\\*|//|[+\\-*/%=<>|&^~])" }
+      ]
+    }
+  }
+}

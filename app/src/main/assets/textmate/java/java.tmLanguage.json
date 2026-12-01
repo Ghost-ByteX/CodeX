@@ -1,0 +1,78 @@
+{
+  "name": "Java",
+  "scopeName": "source.java",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#annotations" },
+    { "include": "#keywords" },
+    { "include": "#types" },
+    { "include": "#numbers" },
+    { "include": "#functions" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        { "name": "comment.block.java", "begin": "/\\*", "end": "\\*/" },
+        { "name": "comment.line.double-slash.java", "match": "//.*$" }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.java",
+          "begin": "\"",
+          "end": "\"",
+          "patterns": [{ "name": "constant.character.escape.java", "match": "\\\\." }]
+        },
+        {
+          "name": "string.quoted.single.java",
+          "begin": "'",
+          "end": "'",
+          "patterns": [{ "name": "constant.character.escape.java", "match": "\\\\." }]
+        }
+      ]
+    },
+    "annotations": {
+      "patterns": [{ "name": "storage.type.annotation.java", "match": "@[A-Za-z_][A-Za-z0-9_\\.]*" }]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.java",
+          "match": "\\b(if|else|for|while|do|switch|case|default|break|continue|return|try|catch|finally|throw|throws|new|instanceof)\\b"
+        },
+        {
+          "name": "storage.modifier.java",
+          "match": "\\b(public|private|protected|static|final|abstract|synchronized|volatile|transient|native|strictfp|class|interface|enum|extends|implements|package|import|void)\\b"
+        },
+        {
+          "name": "constant.language.java",
+          "match": "\\b(true|false|null|this|super)\\b"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.primitive.java",
+          "match": "\\b(boolean|byte|char|short|int|long|float|double|var)\\b"
+        },
+        {
+          "name": "support.class.java",
+          "match": "\\b(String|System|Scanner|Math|Integer|Double|Boolean|Object|List|ArrayList|Map|HashMap|Set|HashSet|Arrays|Collections|StringBuilder|Exception|RuntimeException|IOException)\\b"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        { "name": "constant.numeric.java", "match": "\\b(0x[0-9a-fA-F_]+|[0-9]+(\\.[0-9]+)?[fFdDlL]?)\\b" }
+      ]
+    },
+    "functions": {
+      "patterns": [
+        { "name": "entity.name.function.java", "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()" }
+      ]
+    }
+  }
+}

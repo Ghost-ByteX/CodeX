@@ -1,0 +1,21 @@
+{
+  "name": "Quiet Light",
+  "type": "light",
+  "colors": {
+    "editor.background": "#F8FAFC",
+    "editor.foreground": "#1E293B",
+    "editorLineNumber.foreground": "#94A3B8",
+    "editorLineNumber.activeForeground": "#7C3AED",
+    "editor.lineHighlightBackground": "#EEF2FF",
+    "editor.selectionBackground": "#8B5CF633",
+    "editorCursor.foreground": "#6D28D9"
+  },
+  "tokenColors": [
+    { "scope": ["comment"], "settings": { "foreground": "#94A3B8", "fontStyle": "italic" } },
+    { "scope": ["string"], "settings": { "foreground": "#059669" } },
+    { "scope": ["constant.numeric", "constant.language"], "settings": { "foreground": "#D97706" } },
+    { "scope": ["keyword", "storage"], "settings": { "foreground": "#7C3AED", "fontStyle": "bold" } },
+    { "scope": ["entity.name.function", "support.function", "entity.name.tag"], "settings": { "foreground": "#0284C7" } },
+    { "scope": ["entity.name.type", "support.class", "support.type", "entity.other.attribute-name"], "settings": { "foreground": "#9333EA" } }
+  ]
+}

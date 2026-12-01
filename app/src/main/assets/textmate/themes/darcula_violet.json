@@ -1,0 +1,21 @@
+{
+  "name": "Darcula Violet",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#161422",
+    "editor.foreground": "#E2E8F0",
+    "editorLineNumber.foreground": "#6D6A8A",
+    "editorLineNumber.activeForeground": "#C084FC",
+    "editor.lineHighlightBackground": "#211E33",
+    "editor.selectionBackground": "#7C3AED44",
+    "editorCursor.foreground": "#A78BFA"
+  },
+  "tokenColors": [
+    { "scope": ["comment"], "settings": { "foreground": "#73708E", "fontStyle": "italic" } },
+    { "scope": ["string"], "settings": { "foreground": "#6EE7B7" } },
+    { "scope": ["constant.numeric", "constant.language"], "settings": { "foreground": "#60A5FA" } },
+    { "scope": ["keyword", "storage"], "settings": { "foreground": "#FB923C", "fontStyle": "bold" } },
+    { "scope": ["entity.name.function", "support.function", "entity.name.tag"], "settings": { "foreground": "#FACC15" } },
+    { "scope": ["entity.name.type", "support.class", "support.type", "entity.other.attribute-name"], "settings": { "foreground": "#C084FC" } }
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "name": "Monokai Pro",
+  "type": "dark",
+  "colors": {
+    "editor.background": "#1B191E",
+    "editor.foreground": "#FCFCFA",
+    "editorLineNumber.foreground": "#727072",
+    "editorLineNumber.activeForeground": "#FFD866",
+    "editor.lineHighlightBackground": "#27242C",
+    "editor.selectionBackground": "#AB9DF244",
+    "editorCursor.foreground": "#FF6188"
+  },
+  "tokenColors": [
+    { "scope": ["comment"], "settings": { "foreground": "#727072", "fontStyle": "italic" } },
+    { "scope": ["string"], "settings": { "foreground": "#FFD866" } },
+    { "scope": ["constant.numeric", "constant.language"], "settings": { "foreground": "#AB9DF2" } },
+    { "scope": ["keyword", "storage"], "settings": { "foreground": "#FF6188" } },
+    { "scope": ["entity.name.function", "support.function", "entity.name.tag"], "settings": { "foreground": "#A9DC76" } },
+    { "scope": ["entity.name.type", "support.class", "support.type", "entity.other.attribute-name"], "settings": { "foreground": "#78DCE8" } }
+  ]
+}

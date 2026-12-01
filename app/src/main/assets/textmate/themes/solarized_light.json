@@ -1,0 +1,21 @@
+{
+  "name": "Solarized Light",
+  "type": "light",
+  "colors": {
+    "editor.background": "#FDF6E3",
+    "editor.foreground": "#586E75",
+    "editorLineNumber.foreground": "#93A1A1",
+    "editorLineNumber.activeForeground": "#268BD2",
+    "editor.lineHighlightBackground": "#EEE8D5",
+    "editor.selectionBackground": "#268BD233",
+    "editorCursor.foreground": "#6C71C4"
+  },
+  "tokenColors": [
+    { "scope": ["comment"], "settings": { "foreground": "#93A1A1", "fontStyle": "italic" } },
+    { "scope": ["string"], "settings": { "foreground": "#2AA198" } },
+    { "scope": ["constant.numeric", "constant.language"], "settings": { "foreground": "#D33682" } },
+    { "scope": ["keyword", "storage"], "settings": { "foreground": "#859900", "fontStyle": "bold" } },
+    { "scope": ["entity.name.function", "support.function", "entity.name.tag"], "settings": { "foreground": "#268BD2" } },
+    { "scope": ["entity.name.type", "support.class", "support.type", "entity.other.attribute-name"], "settings": { "foreground": "#6C71C4" } }
+  ]
+}

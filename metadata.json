@@ -1,0 +1,6 @@
+{
+  "name": "CodeX Offline IDE",
+  "description": "Complete offline Android coding IDE for Python 3, Java, HTML, and CSS with embedded compilers, live WebView preview, project manager, and integrated console.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
