@@ -2,12 +2,12 @@ package com.codex.offlineide.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Icon
@@ -40,13 +41,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.codex.offlineide.data.model.CompilationStatus
 import com.codex.offlineide.data.model.ConsoleLine
 import com.codex.offlineide.data.model.ConsoleLineType
+import com.codex.offlineide.data.model.DiagnosticMarker
 import com.codex.offlineide.data.model.ExecutionSummary
+import com.codex.offlineide.engine.common.ErrorLineParser
 import com.codex.offlineide.ui.theme.CodeXColors
 import com.codex.offlineide.ui.theme.JetBrainsMonoFamily
 import com.codex.offlineide.ui.theme.LocalCodeXColors
@@ -62,6 +66,8 @@ fun ConsolePanel(
     onClear: () -> Unit,
     onSubmitInput: (String) -> Unit,
     modifier: Modifier = Modifier,
+    diagnostics: List<DiagnosticMarker> = emptyList(),
+    onJumpToLine: (Int) -> Unit = {},
 ) {
     val extended = LocalCodeXColors.current
     val listState = rememberLazyListState()
@@ -178,6 +184,55 @@ fun ConsolePanel(
             }
         }
 
+        val primaryErrorBanner = remember(diagnostics, lines, summary.status) {
+            val diag = diagnostics.firstOrNull { it.isError }
+            if (diag != null) {
+                diag.line to (if (diag.line > 0) "Error on Line ${diag.line}: ${diag.message}" else diag.message)
+            } else {
+                val stderrText = lines.filter { it.type == ConsoleLineType.STDERR }.joinToString("\n") { it.text }
+                val parsed = ErrorLineParser.parseError(stderrText)
+                if (parsed != null && (parsed.line > 0 || summary.status == CompilationStatus.ERROR)) {
+                    parsed.line to parsed.toDisplayLine()
+                } else {
+                    null
+                }
+            }
+        }
+
+        if (primaryErrorBanner != null) {
+            val (errorLineNum, errorBannerText) = primaryErrorBanner
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CodeXColors.ErrorRose.copy(alpha = 0.14f))
+                    .border(1.dp, CodeXColors.ErrorRose.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                    .let { base ->
+                        if (errorLineNum > 0) base.clickable { onJumpToLine(errorLineNum) } else base
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                    .testTag("console_error_banner"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ErrorOutline,
+                    contentDescription = "Execution error",
+                    tint = CodeXColors.ErrorRose,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = errorBannerText,
+                    fontFamily = JetBrainsMonoFamily,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = CodeXColors.ErrorRose,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
         // Scrollable console output
         LazyColumn(
             state = listState,
@@ -197,6 +252,14 @@ fun ConsolePanel(
                 }
             } else {
                 items(lines, key = { it.id }) { line ->
+                    val rawText = line.text.trimEnd('\n')
+                    val isErrorLineHighlight = line.type == ConsoleLineType.STDERR &&
+                        rawText.startsWith("Error on Line ")
+                    val lineNumberHint = if (isErrorLineHighlight) {
+                        Regex("""^Error on Line (\d+):""").find(rawText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    } else {
+                        null
+                    }
                     val textColor = when (line.type) {
                         ConsoleLineType.STDOUT -> MaterialTheme.colorScheme.onSurface
                         ConsoleLineType.STDERR -> CodeXColors.ErrorRose
@@ -205,12 +268,21 @@ fun ConsolePanel(
                         ConsoleLineType.SUCCESS -> CodeXColors.SuccessGreen
                     }
                     Text(
-                        text = line.text.trimEnd('\n'),
+                        text = rawText,
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,
+                        fontWeight = if (isErrorLineHighlight) FontWeight.SemiBold else FontWeight.Normal,
                         color = textColor,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .let { base ->
+                                if (lineNumberHint != null && lineNumberHint > 0) {
+                                    base.clickable { onJumpToLine(lineNumberHint) }
+                                } else {
+                                    base
+                                }
+                            },
                     )
                 }
             }

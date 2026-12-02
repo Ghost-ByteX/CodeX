@@ -532,6 +532,8 @@ fun IdeWorkspaceScreen(
                                 onStop = viewModel::stopExecution,
                                 onClear = viewModel::clearConsole,
                                 onSubmitInput = viewModel::submitConsoleInput,
+                                diagnostics = state.diagnostics,
+                                onJumpToLine = { line -> editorController.jumpToLine(line) },
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }

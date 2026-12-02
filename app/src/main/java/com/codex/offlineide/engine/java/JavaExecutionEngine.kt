@@ -5,6 +5,7 @@ import android.os.Build
 import com.android.dx.command.dexer.Main as DxMain
 import com.codex.offlineide.data.model.DiagnosticMarker
 import com.codex.offlineide.engine.common.ConsoleStreamBridge
+import com.codex.offlineide.engine.common.ErrorLineParser
 import com.codex.offlineide.engine.common.ScopedStdIo
 import dalvik.system.InMemoryDexClassLoader
 import java.io.File
@@ -290,6 +291,7 @@ class JavaExecutionEngine(private val context: Context) {
             activeBridge = null
         }
 
+        val runtimeDiagnostics = mutableListOf<DiagnosticMarker>()
         if (bridge.isStopRequested()) {
             runExitCode = 130
             bridge.onStderr("\nExecution stopped by user.\n")
@@ -297,9 +299,21 @@ class JavaExecutionEngine(private val context: Context) {
             val err = capturedError
             if (err != null) {
                 runExitCode = 1
+                val parsedBanner = ErrorLineParser.formatThrowableBanner(err, preferredEntryRelativePath)
+                if (parsedBanner.line > 0) {
+                    runtimeDiagnostics.add(
+                        DiagnosticMarker(
+                            relativePath = parsedBanner.relativePath.ifBlank { preferredEntryRelativePath },
+                            line = parsedBanner.line,
+                            column = 1,
+                            message = parsedBanner.message,
+                            isError = true,
+                        ),
+                    )
+                }
                 val sw = StringWriter()
                 err.printStackTrace(PrintWriter(sw))
-                bridge.onStderr("\n$sw")
+                bridge.onStderr("\n${parsedBanner.toDisplayLine()}\n$sw")
             }
         }
 
@@ -308,7 +322,7 @@ class JavaExecutionEngine(private val context: Context) {
             exitCode = runExitCode,
             compileTimeMs = compileDuration,
             executionTimeMs = System.currentTimeMillis() - execStart,
-            diagnostics = diagnostics,
+            diagnostics = diagnostics + runtimeDiagnostics,
         )
     }
 
@@ -361,6 +375,11 @@ class JavaExecutionEngine(private val context: Context) {
         message: String,
         isError: Boolean,
     ): DiagnosticMarker {
+        val parsedFallback = if (location == null || location.lineNumber <= 0) {
+            ErrorLineParser.parseError(message, fallbackRelativePath)
+        } else {
+            null
+        }
         val rawPath = location?.fileName
         val rel = if (!rawPath.isNullOrBlank()) {
             try {
@@ -369,10 +388,10 @@ class JavaExecutionEngine(private val context: Context) {
                 rawPath.substringAfterLast('/')
             }
         } else {
-            fallbackRelativePath
+            parsedFallback?.relativePath?.ifBlank { fallbackRelativePath } ?: fallbackRelativePath
         }
-        val line = (location?.lineNumber ?: 1).coerceAtLeast(1)
-        val col = (location?.columnNumber ?: 1).coerceAtLeast(1)
+        val line = (location?.lineNumber ?: parsedFallback?.line ?: 1).coerceAtLeast(1)
+        val col = (location?.columnNumber ?: parsedFallback?.column ?: 1).coerceAtLeast(1)
         return DiagnosticMarker(
             relativePath = rel,
             line = line,
@@ -383,8 +402,11 @@ class JavaExecutionEngine(private val context: Context) {
     }
 
     private fun formatDiagnosticLine(marker: DiagnosticMarker): String {
-        val kind = if (marker.isError) "Error" else "Warning"
-        return "${marker.relativePath}:${marker.line}:${marker.column}: $kind: ${marker.message}"
+        return if (marker.isError) {
+            "Error on Line ${marker.line}: ${marker.message} (${marker.relativePath}:${marker.column})"
+        } else {
+            "${marker.relativePath}:${marker.line}:${marker.column}: Warning: ${marker.message}"
+        }
     }
 
     private fun createRuntimeClassLoader(dexBytes: ByteArray, classesDir: File): ClassLoader {

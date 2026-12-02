@@ -147,9 +147,17 @@ class ProjectRepository(
 
     // ==================== SAFE SANDBOXED FILE OPERATIONS ====================
 
+    private fun normalizeRelativePath(relativePath: String): String =
+        relativePath
+            .replace('\\', '/')
+            .split('/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "." }
+            .joinToString("/")
+
     fun resolveSafeFile(projectDir: File, relativePath: String): File {
-        val cleaned = relativePath.trim().trimStart('/')
-        val rootCanonical = projectDir.canonicalFile
+        val cleaned = normalizeRelativePath(relativePath)
+        val rootCanonical = projectDir.canonicalFile.apply { mkdirs() }
         val target = if (cleaned.isEmpty()) rootCanonical else File(rootCanonical, cleaned).canonicalFile
         val rootPathWithSep = rootCanonical.path.trimEnd(File.separatorChar) + File.separatorChar
         require(target == rootCanonical || target.path.startsWith(rootPathWithSep)) {
@@ -159,8 +167,9 @@ class ProjectRepository(
     }
 
     suspend fun listProjectTree(projectDir: File): List<FileNode> = withContext(Dispatchers.IO) {
-        if (!projectDir.exists()) return@withContext emptyList()
-        buildTree(projectDir, projectDir, depth = 0)
+        val rootCanonical = projectDir.canonicalFile
+        if (!rootCanonical.exists() || !rootCanonical.isDirectory) return@withContext emptyList()
+        buildTree(rootCanonical, rootCanonical, depth = 0)
     }
 
     private fun buildTree(root: File, dir: File, depth: Int): List<FileNode> {
@@ -169,38 +178,43 @@ class ProjectRepository(
             ?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() })
             ?: return emptyList()
 
-        return children.map { file ->
-            val rel = file.relativeTo(root).path.replace('\\', '/')
+        return children.mapNotNull { file ->
+            val canonicalFile = file.canonicalFile
+            val rel = runCatching { canonicalFile.relativeTo(root).path.replace('\\', '/') }.getOrNull()
+                ?: return@mapNotNull null
             FileNode(
-                name = file.name,
+                name = canonicalFile.name,
                 relativePath = rel,
-                absolutePath = file.absolutePath,
-                isDirectory = file.isDirectory,
-                sizeBytes = if (file.isDirectory) 0L else file.length(),
-                lastModified = file.lastModified(),
+                absolutePath = canonicalFile.absolutePath,
+                isDirectory = canonicalFile.isDirectory,
+                sizeBytes = if (canonicalFile.isDirectory) 0L else canonicalFile.length(),
+                lastModified = canonicalFile.lastModified(),
                 depth = depth,
-                children = if (file.isDirectory) buildTree(root, file, depth + 1) else emptyList(),
+                children = if (canonicalFile.isDirectory) buildTree(root, canonicalFile, depth + 1) else emptyList(),
             )
         }
     }
 
     suspend fun listAllProjectFiles(projectDir: File): List<FileNode> = withContext(Dispatchers.IO) {
-        if (!projectDir.exists()) return@withContext emptyList()
-        projectDir.walkTopDown()
+        val rootCanonical = projectDir.canonicalFile
+        if (!rootCanonical.exists()) return@withContext emptyList()
+        rootCanonical.walkTopDown()
             .filter { file ->
                 file.isFile &&
                     !file.path.contains("${File.separator}.codex_build") &&
                     !file.path.contains("${File.separator}__pycache__")
             }
-            .map { file ->
-                val rel = file.relativeTo(projectDir).path.replace('\\', '/')
+            .mapNotNull { file ->
+                val canonicalFile = file.canonicalFile
+                val rel = runCatching { canonicalFile.relativeTo(rootCanonical).path.replace('\\', '/') }
+                    .getOrNull() ?: return@mapNotNull null
                 FileNode(
-                    name = file.name,
+                    name = canonicalFile.name,
                     relativePath = rel,
-                    absolutePath = file.absolutePath,
+                    absolutePath = canonicalFile.absolutePath,
                     isDirectory = false,
-                    sizeBytes = file.length(),
-                    lastModified = file.lastModified(),
+                    sizeBytes = canonicalFile.length(),
+                    lastModified = canonicalFile.lastModified(),
                 )
             }
             .sortedBy { it.relativePath.lowercase() }
@@ -219,7 +233,11 @@ class ProjectRepository(
         content: String,
     ) = withContext(Dispatchers.IO) {
         val target = resolveSafeFile(projectDir, relativePath)
-        target.parentFile?.mkdirs()
+        target.parentFile?.let { parent ->
+            if (!parent.exists()) {
+                check(parent.mkdirs() || parent.isDirectory) { "Unable to create parent folder '${parent.name}'." }
+            }
+        }
         target.writeText(content, Charsets.UTF_8)
         projectDao.getProjectById(projectId)?.let {
             projectDao.updateProject(it.copy(updatedAt = System.currentTimeMillis()))
@@ -231,24 +249,39 @@ class ProjectRepository(
         relativePath: String,
         initialContent: String = "",
     ): FileNode = withContext(Dispatchers.IO) {
-        val target = resolveSafeFile(projectDir, relativePath)
+        val rootCanonical = projectDir.canonicalFile.apply { mkdirs() }
+        val cleaned = normalizeRelativePath(relativePath)
+        require(cleaned.isNotEmpty()) { "File name cannot be empty." }
+        val target = resolveSafeFile(rootCanonical, cleaned)
+        require(target != rootCanonical) { "Invalid file path." }
         require(!target.exists()) { "A file or folder named '${target.name}' already exists." }
-        target.parentFile?.mkdirs()
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) {
+            check(parent.mkdirs() || parent.isDirectory) {
+                "Could not create parent directory '${parent.name}'."
+            }
+        }
         target.writeText(initialContent, Charsets.UTF_8)
+        val rel = target.relativeTo(rootCanonical).path.replace('\\', '/')
         FileNode(
             name = target.name,
-            relativePath = target.relativeTo(projectDir).path.replace('\\', '/'),
+            relativePath = rel,
             absolutePath = target.absolutePath,
             isDirectory = false,
             sizeBytes = target.length(),
             lastModified = target.lastModified(),
+            depth = rel.count { it == '/' },
         )
     }
 
     suspend fun createFolder(projectDir: File, relativePath: String) = withContext(Dispatchers.IO) {
-        val target = resolveSafeFile(projectDir, relativePath)
+        val rootCanonical = projectDir.canonicalFile.apply { mkdirs() }
+        val cleaned = normalizeRelativePath(relativePath)
+        require(cleaned.isNotEmpty()) { "Folder name cannot be empty." }
+        val target = resolveSafeFile(rootCanonical, cleaned)
+        require(target != rootCanonical) { "Invalid folder path." }
         require(!target.exists()) { "Folder '${target.name}' already exists." }
-        target.mkdirs()
+        check(target.mkdirs() || target.isDirectory) { "Could not create folder '${target.name}'." }
     }
 
     suspend fun renameEntry(
@@ -288,9 +321,10 @@ class ProjectRepository(
         projectDir: File,
         relativePath: String,
     ): String = withContext(Dispatchers.IO) {
-        val source = resolveSafeFile(projectDir, relativePath)
+        val rootCanonical = projectDir.canonicalFile
+        val source = resolveSafeFile(rootCanonical, relativePath)
         require(source.exists()) { "Source file does not exist." }
-        val parentDir = source.parentFile ?: projectDir
+        val parentDir = source.parentFile ?: rootCanonical
         val base = source.nameWithoutExtension
         val ext = source.extension
         var index = 1
@@ -307,7 +341,7 @@ class ProjectRepository(
         } else {
             source.copyTo(candidate, overwrite = false)
         }
-        candidate.relativeTo(projectDir).path.replace('\\', '/')
+        candidate.canonicalFile.relativeTo(rootCanonical).path.replace('\\', '/')
     }
 
     suspend fun copyOrMoveEntry(
@@ -317,13 +351,15 @@ class ProjectRepository(
         targetFolderRelativePath: String,
         move: Boolean,
     ): String = withContext(Dispatchers.IO) {
-        val source = resolveSafeFile(projectDir, sourceRelativePath)
-        val destFolder = resolveSafeFile(projectDir, targetFolderRelativePath)
+        val rootCanonical = projectDir.canonicalFile
+        val source = resolveSafeFile(rootCanonical, sourceRelativePath)
+        val destFolder = resolveSafeFile(rootCanonical, targetFolderRelativePath)
         require(source.exists()) { "Source does not exist." }
         destFolder.mkdirs()
+        val cleanTargetFolder = normalizeRelativePath(targetFolderRelativePath)
         val dest = resolveSafeFile(
-            projectDir,
-            if (targetFolderRelativePath.isBlank()) source.name else "$targetFolderRelativePath/${source.name}",
+            rootCanonical,
+            if (cleanTargetFolder.isBlank()) source.name else "$cleanTargetFolder/${source.name}",
         )
         require(!dest.exists()) { "Destination already contains '${source.name}'." }
         if (source.isDirectory) {
@@ -336,21 +372,22 @@ class ProjectRepository(
                 projectDao.deleteRecentFile(projectId, sourceRelativePath)
             }
         }
-        dest.relativeTo(projectDir).path.replace('\\', '/')
+        dest.canonicalFile.relativeTo(rootCanonical).path.replace('\\', '/')
     }
 
     suspend fun searchInProject(
         projectDir: File,
         query: String,
     ): List<ProjectSearchResult> = withContext(Dispatchers.IO) {
+        val rootCanonical = projectDir.canonicalFile
         val q = query.trim()
-        if (q.isEmpty() || !projectDir.exists()) return@withContext emptyList()
+        if (q.isEmpty() || !rootCanonical.exists()) return@withContext emptyList()
         val results = mutableListOf<ProjectSearchResult>()
         val textExtensions = setOf("py", "pyw", "java", "html", "htm", "css", "js", "json", "md", "txt", "svg", "xml")
-        projectDir.walkTopDown()
+        rootCanonical.walkTopDown()
             .filter { it.isFile && it.extension.lowercase() in textExtensions && it.length() < 1_000_000L }
             .forEach { file ->
-                val rel = file.relativeTo(projectDir).path.replace('\\', '/')
+                val rel = file.canonicalFile.relativeTo(rootCanonical).path.replace('\\', '/')
                 file.bufferedReader(Charsets.UTF_8).useLines { lines ->
                     lines.forEachIndexed { idx, line ->
                         if (line.contains(q, ignoreCase = true)) {
@@ -394,9 +431,11 @@ class ProjectRepository(
         uri: Uri,
         targetFolderRel: String = "",
     ): FileNode = withContext(Dispatchers.IO) {
+        val rootCanonical = projectDir.canonicalFile.apply { mkdirs() }
         val fileName = resolveDisplayName(uri) ?: "imported_file.txt"
-        val relPath = if (targetFolderRel.isBlank()) fileName else "$targetFolderRel/$fileName"
-        val dest = resolveSafeFile(projectDir, relPath)
+        val cleanFolder = normalizeRelativePath(targetFolderRel)
+        val relPath = if (cleanFolder.isBlank()) fileName else "$cleanFolder/$fileName"
+        val dest = resolveSafeFile(rootCanonical, relPath)
         dest.parentFile?.mkdirs()
         context.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(dest).use { output ->
@@ -404,13 +443,15 @@ class ProjectRepository(
             }
         } ?: error("Unable to open selected file.")
 
+        val rel = dest.canonicalFile.relativeTo(rootCanonical).path.replace('\\', '/')
         FileNode(
             name = dest.name,
-            relativePath = dest.relativeTo(projectDir).path.replace('\\', '/'),
+            relativePath = rel,
             absolutePath = dest.absolutePath,
             isDirectory = false,
             sizeBytes = dest.length(),
             lastModified = dest.lastModified(),
+            depth = rel.count { it == '/' },
         )
     }
 

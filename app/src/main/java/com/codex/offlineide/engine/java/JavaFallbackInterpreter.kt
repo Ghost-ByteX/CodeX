@@ -3,6 +3,7 @@ package com.codex.offlineide.engine.java
 import com.codex.offlineide.data.model.DiagnosticMarker
 import com.codex.offlineide.engine.common.ConsoleStreamBridge
 import java.io.File
+import java.util.IdentityHashMap
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -128,6 +129,8 @@ class JavaFallbackInterpreter {
     private data class TernaryExpr(val cond: Expr, val thenExpr: Expr, val elseExpr: Expr) : Expr
     private data class CastExpr(val targetType: String, val expr: Expr) : Expr
 
+    private class ExecLocation(var relPath: String = "", var line: Int = 0)
+
     fun execute(
         projectDir: File,
         javaFiles: List<File>,
@@ -136,26 +139,29 @@ class JavaFallbackInterpreter {
     ): InterpResult {
         val startMs = System.currentTimeMillis()
         val classes = linkedMapOf<String, ClassDecl>()
+        val stmtLocations = IdentityHashMap<Stmt, Pair<String, Int>>()
 
         try {
             for (file in javaFiles) {
                 val rel = file.relativeTo(projectDir).path.replace('\\', '/')
                 val tokens = tokenize(file.readText(Charsets.UTF_8), rel)
-                val parsed = Parser(tokens, rel).parseFile()
+                val parser = Parser(tokens, rel, stmtLocations)
+                val parsed = parser.parseFile()
                 for (cls in parsed) {
                     classes[cls.name] = cls
                 }
             }
         } catch (pe: ParseException) {
-            bridge.onStderr("${pe.relPath}:${pe.line}:${pe.col}: Error: ${pe.message}\n")
+            val msg = pe.message ?: "Syntax error"
+            bridge.onStderr("Error on Line ${pe.line}: $msg (${pe.relPath}:${pe.col})\n")
             return InterpResult(
                 success = false,
                 exitCode = 1,
                 executionTimeMs = System.currentTimeMillis() - startMs,
-                diagnostics = listOf(DiagnosticMarker(pe.relPath, pe.line, pe.col, pe.message ?: "Syntax error", true)),
+                diagnostics = listOf(DiagnosticMarker(pe.relPath, pe.line, pe.col, msg, true)),
             )
         } catch (t: Throwable) {
-            bridge.onStderr("Java interpreter parse error: ${t.message}\n")
+            bridge.onStderr("Java interpreter parse error: ${t.message ?: t::class.simpleName}\n")
             return InterpResult(false, 1, System.currentTimeMillis() - startMs, emptyList())
         }
 
@@ -177,12 +183,13 @@ class JavaFallbackInterpreter {
             staticFields[cls.name] = map
         }
 
+        val execLoc = ExecLocation(entryClass.relPath, 0)
         return try {
             val methodEnv = Env(parent = rootEnv)
             if (mainMethod.params.isNotEmpty()) {
                 methodEnv.define(mainMethod.params[0].name, emptyList<String>())
             }
-            execBlock(mainMethod.body, methodEnv, classes, staticFields, bridge, null, entryClass)
+            execBlock(mainMethod.body, methodEnv, classes, staticFields, bridge, null, entryClass, stmtLocations, execLoc)
             InterpResult(
                 success = true,
                 exitCode = if (bridge.isStopRequested()) 130 else 0,
@@ -195,8 +202,23 @@ class JavaFallbackInterpreter {
             bridge.onStderr("\nExecution stopped by user.\n")
             InterpResult(true, 130, System.currentTimeMillis() - startMs, emptyList())
         } catch (t: Throwable) {
-            bridge.onStderr("\nRuntimeException: ${t.message ?: t::class.simpleName}\n")
-            InterpResult(true, 1, System.currentTimeMillis() - startMs, emptyList())
+            val msg = "${t::class.simpleName ?: "RuntimeException"}: ${t.message ?: "Execution failed"}"
+            val diagnostics = if (execLoc.line > 0) {
+                bridge.onStderr("\nError on Line ${execLoc.line}: $msg\n")
+                listOf(
+                    DiagnosticMarker(
+                        relativePath = execLoc.relPath.ifBlank { preferredEntryRelPath },
+                        line = execLoc.line,
+                        column = 1,
+                        message = msg,
+                        isError = true,
+                    ),
+                )
+            } else {
+                bridge.onStderr("\n$msg\n")
+                emptyList()
+            }
+            InterpResult(false, 1, System.currentTimeMillis() - startMs, diagnostics)
         }
     }
 
@@ -245,12 +267,18 @@ class JavaFallbackInterpreter {
         bridge: ConsoleStreamBridge,
         thisObj: JavaObject?,
         currentClass: ClassDecl,
+        stmtLocations: IdentityHashMap<Stmt, Pair<String, Int>>? = null,
+        execLoc: ExecLocation? = null,
     ) {
         if (bridge.isStopRequested() || Thread.currentThread().isInterrupted) {
             throw InterruptedException("Stopped")
         }
+        stmtLocations?.get(stmt)?.let { (rel, ln) ->
+            execLoc?.relPath = rel
+            execLoc?.line = ln
+        }
         when (stmt) {
-            is BlockStmt -> execBlock(stmt, Env(env), classes, staticFields, bridge, thisObj, currentClass)
+            is BlockStmt -> execBlock(stmt, Env(env), classes, staticFields, bridge, thisObj, currentClass, stmtLocations, execLoc)
             is VarDeclStmt -> {
                 val value = stmt.init?.let { evalExpr(it, env, classes, staticFields, bridge, thisObj, currentClass) }
                     ?: defaultForType(stmt.typeName)
@@ -260,9 +288,9 @@ class JavaFallbackInterpreter {
             is IfStmt -> {
                 val cond = asBoolean(evalExpr(stmt.cond, env, classes, staticFields, bridge, thisObj, currentClass))
                 if (cond) {
-                    execStmt(stmt.thenBranch, env, classes, staticFields, bridge, thisObj, currentClass)
+                    execStmt(stmt.thenBranch, env, classes, staticFields, bridge, thisObj, currentClass, stmtLocations, execLoc)
                 } else if (stmt.elseBranch != null) {
-                    execStmt(stmt.elseBranch, env, classes, staticFields, bridge, thisObj, currentClass)
+                    execStmt(stmt.elseBranch, env, classes, staticFields, bridge, thisObj, currentClass, stmtLocations, execLoc)
                 }
             }
             is WhileStmt -> {
@@ -270,7 +298,7 @@ class JavaFallbackInterpreter {
                     asBoolean(evalExpr(stmt.cond, env, classes, staticFields, bridge, thisObj, currentClass))
                 ) {
                     try {
-                        execStmt(stmt.body, Env(env), classes, staticFields, bridge, thisObj, currentClass)
+                        execStmt(stmt.body, Env(env), classes, staticFields, bridge, thisObj, currentClass, stmtLocations, execLoc)
                     } catch (_: ContinueSignal) {
                         continue
                     } catch (_: BreakSignal) {
@@ -280,13 +308,13 @@ class JavaFallbackInterpreter {
             }
             is ForStmt -> {
                 val loopEnv = Env(env)
-                stmt.init?.let { execStmt(it, loopEnv, classes, staticFields, bridge, thisObj, currentClass) }
+                stmt.init?.let { execStmt(it, loopEnv, classes, staticFields, bridge, thisObj, currentClass, stmtLocations, execLoc) }
                 while (!bridge.isStopRequested()) {
                     val condOk = stmt.cond == null ||
                         asBoolean(evalExpr(stmt.cond, loopEnv, classes, staticFields, bridge, thisObj, currentClass))
                     if (!condOk) break
                     try {
-                        execStmt(stmt.body, Env(loopEnv), classes, staticFields, bridge, thisObj, currentClass)
+                        execStmt(stmt.body, Env(loopEnv), classes, staticFields, bridge, thisObj, currentClass, stmtLocations, execLoc)
                     } catch (_: ContinueSignal) {
                         // run update
                     } catch (_: BreakSignal) {
@@ -303,7 +331,7 @@ class JavaFallbackInterpreter {
                     val loopEnv = Env(env)
                     loopEnv.define(stmt.varName, item)
                     try {
-                        execStmt(stmt.body, loopEnv, classes, staticFields, bridge, thisObj, currentClass)
+                        execStmt(stmt.body, loopEnv, classes, staticFields, bridge, thisObj, currentClass, stmtLocations, execLoc)
                     } catch (_: ContinueSignal) {
                         continue
                     } catch (_: BreakSignal) {
@@ -323,7 +351,7 @@ class JavaFallbackInterpreter {
             }
             is TryCatchStmt -> {
                 try {
-                    execBlock(stmt.tryBlock, Env(env), classes, staticFields, bridge, thisObj, currentClass)
+                    execBlock(stmt.tryBlock, Env(env), classes, staticFields, bridge, thisObj, currentClass, stmtLocations, execLoc)
                 } catch (e: ReturnSignal) {
                     throw e
                 } catch (e: BreakSignal) {
@@ -336,7 +364,7 @@ class JavaFallbackInterpreter {
                     if (stmt.catchBlock != null) {
                         val cEnv = Env(env)
                         stmt.catchVar?.let { cEnv.define(it, t.message ?: t::class.simpleName) }
-                        execBlock(stmt.catchBlock, cEnv, classes, staticFields, bridge, thisObj, currentClass)
+                        execBlock(stmt.catchBlock, cEnv, classes, staticFields, bridge, thisObj, currentClass, stmtLocations, execLoc)
                     }
                 }
             }
@@ -351,9 +379,11 @@ class JavaFallbackInterpreter {
         bridge: ConsoleStreamBridge,
         thisObj: JavaObject?,
         currentClass: ClassDecl,
+        stmtLocations: IdentityHashMap<Stmt, Pair<String, Int>>? = null,
+        execLoc: ExecLocation? = null,
     ) {
         for (s in block.stmts) {
-            execStmt(s, env, classes, staticFields, bridge, thisObj, currentClass)
+            execStmt(s, env, classes, staticFields, bridge, thisObj, currentClass, stmtLocations, execLoc)
         }
     }
 
@@ -905,7 +935,11 @@ class JavaFallbackInterpreter {
         else -> c
     }
 
-    private class Parser(private val toks: List<Tok>, private val relPath: String) {
+    private class Parser(
+        private val toks: List<Tok>,
+        private val relPath: String,
+        private val stmtLocations: IdentityHashMap<Stmt, Pair<String, Int>> = IdentityHashMap(),
+    ) {
         private var pos = 0
         private fun peek(offset: Int = 0): Tok = toks.getOrElse(pos + offset) { toks.last() }
         private fun advance(): Tok = toks[pos++].also { if (pos > toks.size) pos = toks.size }
@@ -1041,7 +1075,8 @@ class JavaFallbackInterpreter {
         }
 
         private fun parseStmt(): Stmt {
-            return when (peek().text) {
+            val startLine = peek().line
+            val stmt = when (peek().text) {
                 "{" -> parseBlock()
                 ";" -> { advance(); BlockStmt(emptyList()) }
                 "if" -> {
@@ -1097,6 +1132,8 @@ class JavaFallbackInterpreter {
                     }
                 }
             }
+            stmtLocations[stmt] = relPath to startLine
+            return stmt
         }
 
         private fun parseForStmt(): Stmt {

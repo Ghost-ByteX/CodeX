@@ -6,6 +6,7 @@ import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import com.codex.offlineide.data.model.DiagnosticMarker
 import com.codex.offlineide.engine.common.ConsoleStreamBridge
+import com.codex.offlineide.engine.common.ErrorLineParser
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -74,17 +75,20 @@ class PythonExecutionEngine(private val context: Context) {
             val exitCode = resultList.getOrNull(0)?.toInt() ?: 0
             val errorLine = resultList.getOrNull(1)?.toInt() ?: -1
             val errorMsg = resultList.getOrNull(2)?.toString().orEmpty()
+            val errorFile = resultList.getOrNull(3)?.toString()?.takeIf { it.isNotBlank() } ?: entryFileRelativePath
 
             val diagnostics = if (errorLine > 0 && errorMsg.isNotBlank()) {
                 listOf(
                     DiagnosticMarker(
-                        relativePath = entryFileRelativePath,
+                        relativePath = errorFile,
                         line = errorLine,
                         column = 1,
                         message = errorMsg,
                         isError = true,
                     ),
                 )
+            } else if (exitCode != 0 && errorMsg.isNotBlank()) {
+                ErrorLineParser.extractDiagnostics(errorMsg, errorFile)
             } else {
                 emptyList()
             }
@@ -95,11 +99,26 @@ class PythonExecutionEngine(private val context: Context) {
                 diagnostics = diagnostics,
             )
         } catch (t: Throwable) {
-            bridge.onStderr("Python Runtime Error: ${t.message ?: t::class.simpleName}\n")
+            val parsed = ErrorLineParser.parseError(t.message, entryFileRelativePath)
+                ?: ErrorLineParser.formatThrowableBanner(t, entryFileRelativePath)
+            bridge.onStderr("${parsed.toDisplayLine()}\n")
+            val diagnostics = if (parsed.line > 0) {
+                listOf(
+                    DiagnosticMarker(
+                        relativePath = parsed.relativePath.ifBlank { entryFileRelativePath },
+                        line = parsed.line,
+                        column = 1,
+                        message = parsed.message,
+                        isError = true,
+                    ),
+                )
+            } else {
+                emptyList()
+            }
             PythonRunResult(
                 exitCode = 1,
                 executionTimeMs = System.currentTimeMillis() - startMs,
-                diagnostics = emptyList(),
+                diagnostics = diagnostics,
             )
         } finally {
             activePythonThreadId = null

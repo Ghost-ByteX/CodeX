@@ -80,12 +80,18 @@ fun ProjectTreeDrawer(
 
     fun flattenVisible(nodes: List<FileNode>): List<FileNode> {
         val out = mutableListOf<FileNode>()
-        nodes.forEach { node ->
-            out.add(node)
-            if (node.isDirectory && (expandedFolders[node.relativePath] ?: true)) {
-                out.addAll(flattenVisible(node.children))
+        val seen = HashSet<String>()
+        fun walk(list: List<FileNode>) {
+            list.forEach { node ->
+                if (seen.add(node.relativePath)) {
+                    out.add(node)
+                    if (node.isDirectory && (expandedFolders[node.relativePath] ?: true)) {
+                        walk(node.children)
+                    }
+                }
             }
         }
+        walk(nodes)
         return out
     }
 
@@ -322,8 +328,12 @@ fun ProjectTreeDrawer(
             initialValue = "",
             onDismiss = { newFileParent = null },
             onConfirm = { name ->
-                val rel = if (parent.isBlank()) name else "$parent/$name"
-                onCreateFile(rel)
+                val cleanName = name.replace('\\', '/').trim().trimStart('/')
+                if (cleanName.isNotEmpty()) {
+                    val cleanParent = parent.trimEnd('/')
+                    val rel = if (cleanParent.isBlank()) cleanName else "$cleanParent/$cleanName"
+                    onCreateFile(rel)
+                }
                 newFileParent = null
             },
         )
@@ -336,8 +346,12 @@ fun ProjectTreeDrawer(
             initialValue = "",
             onDismiss = { newFolderParent = null },
             onConfirm = { name ->
-                val rel = if (parent.isBlank()) name else "$parent/$name"
-                onCreateFolder(rel)
+                val cleanName = name.replace('\\', '/').trim().trim('/')
+                if (cleanName.isNotEmpty()) {
+                    val cleanParent = parent.trimEnd('/')
+                    val rel = if (cleanParent.isBlank()) cleanName else "$cleanParent/$cleanName"
+                    onCreateFolder(rel)
+                }
                 newFolderParent = null
             },
         )
@@ -428,12 +442,13 @@ private fun SingleNameDialog(
     )
 }
 
-private fun fileAccentColor(name: String) = when (name.substringAfterLast('.', "").lowercase()) {
+internal fun fileAccentColor(name: String) = when (name.substringAfterLast('.', "").lowercase()) {
     "py", "pyw" -> CodeXColors.PythonYellow
     "java" -> CodeXColors.JavaOrange
-    "html", "htm" -> CodeXColors.HtmlCoral
+    "html", "htm", "svg", "xml" -> CodeXColors.HtmlCoral
     "css" -> CodeXColors.CssCyan
     "js", "mjs" -> CodeXColors.WarningAmber
     "json" -> CodeXColors.SuccessGreen
+    "md", "txt" -> CodeXColors.TextSecondary
     else -> CodeXColors.PrimaryPurple
 }

@@ -47,16 +47,21 @@ class CodeXApplication : Application() {
     private fun initTextMateRegistries() {
         try {
             FileProviderRegistry.getInstance().addFileProvider(AssetsFileResolver(assets))
+            val grammarRegistry = GrammarRegistry.getInstance()
             val themeRegistry = ThemeRegistry.getInstance()
             EditorThemeOption.entries.forEach { option ->
                 val stream = FileProviderRegistry.getInstance().tryGetInputStream(option.assetPath)
                 if (stream != null) {
                     val source = IThemeSource.fromInputStream(stream, option.assetPath, null)
-                    themeRegistry.loadTheme(ThemeModel(source, option.id))
+                    val model = ThemeModel(source, option.id).apply {
+                        isDark = option.isDark
+                    }
+                    themeRegistry.loadTheme(model)
                 }
             }
             themeRegistry.setTheme(EditorThemeOption.CODEX_OBSIDIAN.id)
-            GrammarRegistry.getInstance().loadGrammars("textmate/langs.json")
+            grammarRegistry.loadGrammars("textmate/langs.json")
+            themeRegistry.currentThemeModel?.let { grammarRegistry.setTheme(it) }
             isTextMateReady = true
         } catch (_: Throwable) {
             isTextMateReady = false

@@ -5,6 +5,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
@@ -17,9 +18,6 @@ import io.github.rosemoe.sora.event.ContentChangeEvent
 import io.github.rosemoe.sora.lang.EmptyLanguage
 import io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion
 import io.github.rosemoe.sora.lang.diagnostic.DiagnosticsContainer
-import io.github.rosemoe.sora.langs.textmate.TextMateColorScheme
-import io.github.rosemoe.sora.langs.textmate.TextMateLanguage
-import io.github.rosemoe.sora.langs.textmate.registry.ThemeRegistry
 import io.github.rosemoe.sora.widget.CodeEditor
 import io.github.rosemoe.sora.widget.EditorSearcher
 import io.github.rosemoe.sora.widget.component.EditorAutoCompletion
@@ -27,11 +25,22 @@ import io.github.rosemoe.sora.widget.component.EditorAutoCompletion
 @Stable
 class SoraEditorController {
     internal var editor: CodeEditor? = null
+    internal var lastAppliedEditor: CodeEditor? = null
     internal var isSettingTextProgrammatically = false
     internal var lastAppliedFilePath: String? = null
     internal var lastAppliedLanguageScope: CodeLanguageScope? = null
     internal var lastAppliedThemeId: String? = null
     internal var lastAppliedAutoComplete: Boolean? = null
+    internal var lastAppliedTabSize: Int? = null
+
+    internal fun resetAppliedState() {
+        lastAppliedEditor = null
+        lastAppliedFilePath = null
+        lastAppliedLanguageScope = null
+        lastAppliedThemeId = null
+        lastAppliedAutoComplete = null
+        lastAppliedTabSize = null
+    }
 
     var canUndo by mutableStateOf(false)
         internal set
@@ -157,7 +166,7 @@ fun SoraCodeEditorView(
     onTextChanged: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val latestOnTextChanged = remember(filePath) { onTextChanged }
+    val latestOnTextChanged by rememberUpdatedState(onTextChanged)
 
     AndroidView(
         modifier = modifier,
@@ -179,38 +188,39 @@ fun SoraCodeEditorView(
             }
         },
         update = { editor ->
+            val editorChanged = controller.lastAppliedEditor !== editor
             controller.editor = editor
+            controller.lastAppliedEditor = editor
 
-            // 1. Theme
-            if (isTextMateReady && controller.lastAppliedThemeId != settings.editorTheme.id) {
+            // 1. Theme backed by CodeXColors
+            if (editorChanged || controller.lastAppliedThemeId != settings.editorTheme.id) {
                 try {
-                    ThemeRegistry.getInstance().setTheme(settings.editorTheme.id)
-                    editor.colorScheme = TextMateColorScheme.create(ThemeRegistry.getInstance())
+                    editor.colorScheme = CodeXEditorColorScheme(settings.editorTheme)
                     controller.lastAppliedThemeId = settings.editorTheme.id
                 } catch (_: Throwable) {
                 }
             }
 
-            // 2. Language grammar & completion
+            // 2. Language syntax highlighter & completion
             val detectedScope = CodeLanguageScope.detect(filePath.substringAfterLast('/'))
-            if (controller.lastAppliedLanguageScope != detectedScope ||
-                controller.lastAppliedAutoComplete != settings.codeCompletionEnabled
+            if (editorChanged ||
+                controller.lastAppliedLanguageScope != detectedScope ||
+                controller.lastAppliedAutoComplete != settings.codeCompletionEnabled ||
+                controller.lastAppliedTabSize != settings.tabSize
             ) {
                 try {
-                    if (isTextMateReady && detectedScope.scopeName != null) {
-                        val lang = TextMateLanguage.create(
-                            detectedScope.scopeName,
-                            settings.codeCompletionEnabled,
-                        )
-                        editor.setEditorLanguage(lang)
-                    } else {
-                        editor.setEditorLanguage(EmptyLanguage())
-                    }
+                    val lang = CodeXEditorLanguage(
+                        scope = detectedScope,
+                        autoCompleteEnabled = settings.codeCompletionEnabled,
+                        tabSize = settings.tabSize,
+                    )
+                    editor.setEditorLanguage(lang)
                 } catch (_: Throwable) {
                     editor.setEditorLanguage(EmptyLanguage())
                 }
                 controller.lastAppliedLanguageScope = detectedScope
                 controller.lastAppliedAutoComplete = settings.codeCompletionEnabled
+                controller.lastAppliedTabSize = settings.tabSize
             }
 
             // 3. Font & Editor props
@@ -274,6 +284,7 @@ fun SoraCodeEditorView(
         onRelease = { editor ->
             if (controller.editor === editor) {
                 controller.editor = null
+                controller.resetAppliedState()
             }
             editor.release()
         },

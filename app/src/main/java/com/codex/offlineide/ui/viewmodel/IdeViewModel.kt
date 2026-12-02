@@ -20,9 +20,11 @@ import com.codex.offlineide.data.model.ProjectLanguage
 import com.codex.offlineide.data.model.ProjectSearchResult
 import com.codex.offlineide.engine.common.CodeFormatter
 import com.codex.offlineide.engine.common.ConsoleStreamBridge
+import com.codex.offlineide.engine.common.ErrorLineParser
 import com.codex.offlineide.engine.common.ExecutionOutputListener
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class WorkspaceBottomTab {
     CONSOLE,
@@ -144,7 +147,19 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
+            openFileInternal(project, relativePath)
+        }
+    }
+
+    private suspend fun openFileInternal(project: ProjectEntity, relativePath: String) {
+        try {
             val projectDir = File(project.rootPath)
+            val existsOnDisk = withContext(Dispatchers.IO) {
+                val target = repo.resolveSafeFile(projectDir, relativePath)
+                target.exists() && target.isFile
+            }
+            if (!existsOnDisk) return
+
             val content = repo.readTextFile(projectDir, relativePath)
             val newTab = EditorTab(
                 relativePath = relativePath,
@@ -153,12 +168,18 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 savedContent = content,
             )
             _state.update { current ->
-                current.copy(
-                    openTabs = current.openTabs + newTab,
-                    activeTabPath = relativePath,
-                )
+                if (current.openTabs.any { it.relativePath == relativePath }) {
+                    current.copy(activeTabPath = relativePath)
+                } else {
+                    current.copy(
+                        openTabs = current.openTabs + newTab,
+                        activeTabPath = relativePath,
+                    )
+                }
             }
             repo.recordRecentFile(project.id, relativePath, 0, 0)
+        } catch (err: Throwable) {
+            _state.update { it.copy(toastMessage = err.message ?: "Unable to open file") }
         }
     }
 
@@ -300,6 +321,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
+            val stderrBuffer = StringBuilder()
             val bridge = ConsoleStreamBridge(
                 object : ExecutionOutputListener {
                     override fun onStdout(text: String) {
@@ -307,6 +329,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     override fun onStderr(text: String) {
+                        synchronized(stderrBuffer) {
+                            stderrBuffer.append(text)
+                        }
                         appendConsoleChunk(text, ConsoleLineType.STDERR)
                     }
 
@@ -331,6 +356,22 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 ProjectLanguage.PYTHON -> {
                     val pyEntry = if (activeRel.endsWith(".py", true)) activeRel else project.entryFile
                     val result = pythonEngine.execute(projectDir, pyEntry, bridge)
+                    val stderrSnapshot = synchronized(stderrBuffer) { stderrBuffer.toString() }
+                    val resolvedDiagnostics = if (result.diagnostics.isNotEmpty()) {
+                        result.diagnostics
+                    } else if (result.exitCode != 0) {
+                        ErrorLineParser.extractDiagnostics(stderrSnapshot, pyEntry)
+                    } else {
+                        emptyList()
+                    }
+                    if (result.exitCode != 0 && !stderrSnapshot.contains("Error on Line ")) {
+                        val parsed = resolvedDiagnostics.firstOrNull()?.let { marker ->
+                            "Error on Line ${marker.line}: ${marker.message}"
+                        } ?: ErrorLineParser.parseError(stderrSnapshot, pyEntry)?.toDisplayLine()
+                        if (!parsed.isNullOrBlank()) {
+                            appendConsoleLine(parsed, ConsoleLineType.STDERR)
+                        }
+                    }
                     val finalStatus = when {
                         bridge.isStopRequested() || result.exitCode == 130 -> CompilationStatus.STOPPED
                         result.exitCode == 0 -> CompilationStatus.SUCCESS
@@ -339,7 +380,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     _state.update {
                         it.copy(
                             isWaitingForInput = false,
-                            diagnostics = result.diagnostics,
+                            diagnostics = resolvedDiagnostics,
                             executionSummary = ExecutionSummary(
                                 status = finalStatus,
                                 executionTimeMs = result.executionTimeMs,
@@ -356,6 +397,23 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 ProjectLanguage.JAVA -> {
                     val result = javaEngine.compileAndRun(projectDir, activeRel, bridge)
                     val totalMs = result.compileTimeMs + result.executionTimeMs
+                    val stderrSnapshot = synchronized(stderrBuffer) { stderrBuffer.toString() }
+                    val failed = !result.compileSuccess || result.exitCode != 0
+                    val resolvedDiagnostics = if (result.diagnostics.isNotEmpty()) {
+                        result.diagnostics
+                    } else if (failed) {
+                        ErrorLineParser.extractDiagnostics(stderrSnapshot, activeRel)
+                    } else {
+                        emptyList()
+                    }
+                    if (failed && !stderrSnapshot.contains("Error on Line ")) {
+                        val parsed = resolvedDiagnostics.firstOrNull { it.isError }?.let { marker ->
+                            "Error on Line ${marker.line}: ${marker.message}"
+                        } ?: ErrorLineParser.parseError(stderrSnapshot, activeRel)?.toDisplayLine()
+                        if (!parsed.isNullOrBlank()) {
+                            appendConsoleLine(parsed, ConsoleLineType.STDERR)
+                        }
+                    }
                     val finalStatus = when {
                         !result.compileSuccess -> CompilationStatus.ERROR
                         bridge.isStopRequested() || result.exitCode == 130 -> CompilationStatus.STOPPED
@@ -365,7 +423,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     _state.update {
                         it.copy(
                             isWaitingForInput = false,
-                            diagnostics = result.diagnostics,
+                            diagnostics = resolvedDiagnostics,
                             executionSummary = ExecutionSummary(
                                 status = finalStatus,
                                 executionTimeMs = totalMs,
@@ -386,7 +444,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 else -> Unit
             }
             activeBridge = null
-            refreshTree()
+            refreshTreeNow(projectDir)
         }
     }
 
@@ -514,46 +572,99 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     fun refreshTree() {
         val project = _state.value.project ?: return
         viewModelScope.launch {
-            val dir = File(project.rootPath)
-            val tree = repo.listProjectTree(dir)
-            val all = repo.listAllProjectFiles(dir)
-            _state.update { it.copy(fileTree = tree, allFiles = all) }
+            runCatching { refreshTreeNow(File(project.rootPath)) }
         }
     }
 
+    private suspend fun refreshTreeNow(projectDir: File): Pair<List<FileNode>, List<FileNode>> {
+        val (tree, all) = withContext(Dispatchers.IO) {
+            repo.listProjectTree(projectDir) to repo.listAllProjectFiles(projectDir)
+        }
+        _state.update { it.copy(fileTree = tree, allFiles = all) }
+        return tree to all
+    }
+
+    private fun normalizeRelativeInput(raw: String): String =
+        raw.replace('\\', '/')
+            .split('/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "." }
+            .joinToString("/")
+
+    private fun buildStarterContent(cleanedPath: String): String {
+        val fileName = cleanedPath.substringAfterLast('/')
+        val ext = if ('.' in fileName && !fileName.startsWith('.')) {
+            fileName.substringAfterLast('.').lowercase()
+        } else {
+            ""
+        }
+        return when (ext) {
+            "java" -> {
+                val rawBase = fileName.substringBeforeLast('.')
+                val sanitized = rawBase.replace(Regex("[^A-Za-z0-9_]"), "_")
+                    .ifEmpty { "Main" }
+                    .let { if (it.first().isDigit()) "Class_$it" else it }
+                "public class $sanitized {\n    public static void main(String[] args) {\n        System.out.println(\"$sanitized ready\");\n    }\n}\n"
+            }
+            "py" -> "# $fileName\n\nprint(\"Hello from CodeX\")\n"
+            "html", "htm" -> "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <title>Document</title>\n</head>\n<body>\n  <h1>Hello CodeX</h1>\n</body>\n</html>\n"
+            "css" -> "body {\n  background: #10131D;\n  color: #F8FAFC;\n}\n"
+            "js" -> "// $fileName\nconsole.log(\"Hello from CodeX\");\n"
+            "json" -> "{\n  \"name\": \"CodeX\"\n}\n"
+            else -> ""
+        }
+    }
+
+    private fun treeContainsPath(nodes: List<FileNode>, relativePath: String): Boolean =
+        nodes.any { it.relativePath == relativePath || (it.isDirectory && treeContainsPath(it.children, relativePath)) }
+
     fun createFile(relativePath: String) {
         val project = _state.value.project ?: return
+        val cleaned = normalizeRelativeInput(relativePath)
+        if (cleaned.isEmpty()) {
+            _state.update { it.copy(toastMessage = "Please enter a valid file name.") }
+            return
+        }
+
         viewModelScope.launch {
-            runCatching {
-                val starter = when (relativePath.substringAfterLast('.', "").lowercase()) {
-                    "java" -> {
-                        val cls = relativePath.substringAfterLast('/').substringBeforeLast('.')
-                        "public class $cls {\n    public static void main(String[] args) {\n        System.out.println(\"$cls ready\");\n    }\n}\n"
-                    }
-                    "py" -> "# ${relativePath.substringAfterLast('/')}\n\nprint(\"Hello from CodeX\")\n"
-                    "html" -> "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"UTF-8\">\n  <title>Document</title>\n</head>\n<body>\n  <h1>Hello CodeX</h1>\n</body>\n</html>\n"
-                    "css" -> "body {\n  background: #10131D;\n  color: #F8FAFC;\n}\n"
-                    else -> ""
+            try {
+                val projectDir = File(project.rootPath)
+                val starter = buildStarterContent(cleaned)
+                val created = withContext(Dispatchers.IO) {
+                    repo.createFile(projectDir, cleaned, starter)
                 }
-                repo.createFile(File(project.rootPath), relativePath, starter)
-            }.onSuccess { created ->
-                refreshTree()
-                openFile(created.relativePath)
-            }.onFailure { err ->
-                _state.update { it.copy(toastMessage = err.message) }
+                val (tree, allFiles) = refreshTreeNow(projectDir)
+                val fileExistsOnDisk = withContext(Dispatchers.IO) {
+                    File(created.absolutePath).let { it.exists() && it.isFile }
+                }
+                val presentInTree = allFiles.any { it.relativePath == created.relativePath } ||
+                    treeContainsPath(tree, created.relativePath)
+                if (fileExistsOnDisk && presentInTree) {
+                    openFileInternal(project, created.relativePath)
+                }
+            } catch (err: Throwable) {
+                _state.update { it.copy(toastMessage = err.message ?: "Unable to create file") }
             }
         }
     }
 
     fun createFolder(relativePath: String) {
         val project = _state.value.project ?: return
+        val cleaned = normalizeRelativeInput(relativePath)
+        if (cleaned.isEmpty()) {
+            _state.update { it.copy(toastMessage = "Please enter a valid folder name.") }
+            return
+        }
+
         viewModelScope.launch {
-            runCatching {
-                repo.createFolder(File(project.rootPath), relativePath)
-            }.onSuccess {
-                refreshTree()
-            }.onFailure { err ->
-                _state.update { it.copy(toastMessage = err.message) }
+            try {
+                val projectDir = File(project.rootPath)
+                withContext(Dispatchers.IO) {
+                    repo.createFolder(projectDir, cleaned)
+                }
+                refreshTreeNow(projectDir)
+            } catch (err: Throwable) {
+                _state.update { it.copy(toastMessage = err.message ?: "Unable to create folder") }
             }
         }
     }
@@ -561,9 +672,11 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     fun renameEntry(oldRelPath: String, newName: String) {
         val project = _state.value.project ?: return
         viewModelScope.launch {
-            runCatching {
-                repo.renameEntry(project.id, File(project.rootPath), oldRelPath, newName)
-            }.onSuccess { newRel ->
+            try {
+                val projectDir = File(project.rootPath)
+                val newRel = withContext(Dispatchers.IO) {
+                    repo.renameEntry(project.id, projectDir, oldRelPath, newName)
+                }
                 _state.update { current ->
                     val updatedTabs = current.openTabs.map { tab ->
                         if (tab.relativePath == oldRelPath) {
@@ -575,9 +688,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     val nextActive = if (current.activeTabPath == oldRelPath) newRel else current.activeTabPath
                     current.copy(openTabs = updatedTabs, activeTabPath = nextActive)
                 }
-                refreshTree()
-            }.onFailure { err ->
-                _state.update { it.copy(toastMessage = err.message) }
+                refreshTreeNow(projectDir)
+            } catch (err: Throwable) {
+                _state.update { it.copy(toastMessage = err.message ?: "Rename failed") }
             }
         }
     }
@@ -585,33 +698,46 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteEntry(relativePath: String) {
         val project = _state.value.project ?: return
         viewModelScope.launch {
-            repo.deleteEntry(project.id, File(project.rootPath), relativePath)
-            _state.update { current ->
-                val remaining = current.openTabs.filterNot {
-                    it.relativePath == relativePath || it.relativePath.startsWith("$relativePath/")
+            try {
+                val projectDir = File(project.rootPath)
+                withContext(Dispatchers.IO) {
+                    repo.deleteEntry(project.id, projectDir, relativePath)
                 }
-                val nextActive = if (current.activeTabPath in remaining.map { it.relativePath }) {
-                    current.activeTabPath
-                } else {
-                    remaining.lastOrNull()?.relativePath
+                _state.update { current ->
+                    val remaining = current.openTabs.filterNot {
+                        it.relativePath == relativePath || it.relativePath.startsWith("$relativePath/")
+                    }
+                    val nextActive = if (current.activeTabPath in remaining.map { it.relativePath }) {
+                        current.activeTabPath
+                    } else {
+                        remaining.lastOrNull()?.relativePath
+                    }
+                    current.copy(openTabs = remaining, activeTabPath = nextActive)
                 }
-                current.copy(openTabs = remaining, activeTabPath = nextActive)
+                refreshTreeNow(projectDir)
+            } catch (err: Throwable) {
+                _state.update { it.copy(toastMessage = err.message ?: "Delete failed") }
             }
-            refreshTree()
         }
     }
 
     fun duplicateEntry(relativePath: String) {
         val project = _state.value.project ?: return
         viewModelScope.launch {
-            runCatching {
-                repo.duplicateEntry(File(project.rootPath), relativePath)
-            }.onSuccess { copyRel ->
-                refreshTree()
-                val copyFile = File(project.rootPath, copyRel)
-                if (copyFile.isFile) openFile(copyRel)
-            }.onFailure { err ->
-                _state.update { it.copy(toastMessage = err.message) }
+            try {
+                val projectDir = File(project.rootPath)
+                val copyRel = withContext(Dispatchers.IO) {
+                    repo.duplicateEntry(projectDir, relativePath)
+                }
+                val (tree, allFiles) = refreshTreeNow(projectDir)
+                val isFileOnDisk = withContext(Dispatchers.IO) {
+                    repo.resolveSafeFile(projectDir, copyRel).isFile
+                }
+                if (isFileOnDisk && (allFiles.any { it.relativePath == copyRel } || treeContainsPath(tree, copyRel))) {
+                    openFileInternal(project, copyRel)
+                }
+            } catch (err: Throwable) {
+                _state.update { it.copy(toastMessage = err.message ?: "Duplicate failed") }
             }
         }
     }
@@ -619,9 +745,11 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     fun copyOrMoveEntry(sourceRel: String, targetFolderRel: String, move: Boolean) {
         val project = _state.value.project ?: return
         viewModelScope.launch {
-            runCatching {
-                repo.copyOrMoveEntry(project.id, File(project.rootPath), sourceRel, targetFolderRel, move)
-            }.onSuccess { newRel ->
+            try {
+                val projectDir = File(project.rootPath)
+                val newRel = withContext(Dispatchers.IO) {
+                    repo.copyOrMoveEntry(project.id, projectDir, sourceRel, targetFolderRel, move)
+                }
                 if (move) {
                     _state.update { current ->
                         current.copy(
@@ -636,9 +764,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                refreshTree()
-            }.onFailure { err ->
-                _state.update { it.copy(toastMessage = err.message) }
+                refreshTreeNow(projectDir)
+            } catch (err: Throwable) {
+                _state.update { it.copy(toastMessage = err.message ?: "Operation failed") }
             }
         }
     }
@@ -646,16 +774,18 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     fun importFileIntoProject(uri: Uri, targetFolderRel: String = "") {
         val project = _state.value.project ?: return
         viewModelScope.launch {
-            runCatching {
-                repo.importExternalFileIntoProject(File(project.rootPath), uri, targetFolderRel)
-            }.onSuccess { node ->
-                refreshTree()
+            try {
+                val projectDir = File(project.rootPath)
+                val node = withContext(Dispatchers.IO) {
+                    repo.importExternalFileIntoProject(projectDir, uri, targetFolderRel)
+                }
+                refreshTreeNow(projectDir)
                 val ext = node.name.substringAfterLast('.', "").lowercase()
                 if (ext !in setOf("png", "jpg", "jpeg", "webp", "gif", "ico")) {
-                    openFile(node.relativePath)
+                    openFileInternal(project, node.relativePath)
                 }
                 _state.update { it.copy(toastMessage = "Imported ${node.name}") }
-            }.onFailure { err ->
+            } catch (err: Throwable) {
                 _state.update { it.copy(toastMessage = "Import failed: ${err.message}") }
             }
         }

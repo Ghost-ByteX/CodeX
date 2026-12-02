@@ -84,6 +84,7 @@ def run_script(entry_file_path: str, project_dir: str, bridge):
     exit_code = 0
     error_line = -1
     error_message = ""
+    error_file = ""
 
     try:
         bridge.onThreadStarted(os.getpid())
@@ -133,19 +134,42 @@ def run_script(entry_file_path: str, project_dir: str, bridge):
     except SyntaxError as exc:
         exit_code = 1
         error_line = exc.lineno or 1
-        error_message = exc.msg or "SyntaxError"
+        error_message = f"SyntaxError: {exc.msg}" if exc.msg else "SyntaxError"
+        try:
+            err_path = os.path.realpath(exc.filename) if exc.filename else ""
+            proj_root = os.path.realpath(project_dir)
+            if err_path and err_path.startswith(proj_root):
+                error_file = os.path.relpath(err_path, proj_root).replace("\\", "/")
+        except Exception:
+            error_file = ""
         stderr_stream.write(traceback.format_exc())
+        stderr_stream.write(f"Error on Line {error_line}: {error_message}\n")
     except BaseException as exc:
         exit_code = 1
         error_message = f"{type(exc).__name__}: {exc}"
         tb = sys.exc_info()[2]
         last_line = -1
+        last_file = ""
+        proj_root = os.path.realpath(project_dir)
+        entry_real = os.path.realpath(entry_file_path)
         while tb is not None:
-            if os.path.realpath(tb.tb_frame.f_code.co_filename) == os.path.realpath(entry_file_path):
+            frame_file = os.path.realpath(tb.tb_frame.f_code.co_filename)
+            if frame_file == entry_real or (
+                frame_file.startswith(proj_root) and not frame_file.endswith("codex_runner.py")
+            ):
                 last_line = tb.tb_lineno
+                try:
+                    last_file = os.path.relpath(frame_file, proj_root).replace("\\", "/")
+                except Exception:
+                    last_file = os.path.basename(frame_file)
             tb = tb.tb_next
         error_line = last_line
+        error_file = last_file
         stderr_stream.write(traceback.format_exc())
+        if error_line > 0:
+            stderr_stream.write(f"Error on Line {error_line}: {error_message}\n")
+        else:
+            stderr_stream.write(f"{error_message}\n")
     finally:
         sys.stdout = old_stdout
         sys.stderr = old_stderr
@@ -158,4 +182,4 @@ def run_script(entry_file_path: str, project_dir: str, bridge):
         except Exception:
             pass
 
-    return [exit_code, error_line, error_message]
+    return [exit_code, error_line, error_message, error_file]

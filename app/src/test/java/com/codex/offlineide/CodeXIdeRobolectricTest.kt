@@ -2,14 +2,24 @@ package com.codex.offlineide
 
 import android.content.Context
 import android.net.Uri
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.codex.offlineide.data.local.db.CodeXDatabase
+import com.codex.offlineide.data.model.CompilationStatus
+import com.codex.offlineide.data.model.ConsoleLine
+import com.codex.offlineide.data.model.ConsoleLineType
+import com.codex.offlineide.data.model.DiagnosticMarker
+import com.codex.offlineide.data.model.EditorThemeOption
+import com.codex.offlineide.data.model.ExecutionSummary
 import com.codex.offlineide.data.model.IdeSettings
 import com.codex.offlineide.data.model.ProjectLanguage
 import com.codex.offlineide.data.repository.ProjectRepository
@@ -18,17 +28,26 @@ import com.codex.offlineide.engine.common.CodeFormatter
 import com.codex.offlineide.engine.common.ConsoleStreamBridge
 import com.codex.offlineide.engine.common.ExecutionOutputListener
 import com.codex.offlineide.engine.java.JavaExecutionEngine
+import com.codex.offlineide.ui.components.CodeXEditorColorScheme
+import com.codex.offlineide.ui.components.ConsolePanel
+import com.codex.offlineide.ui.components.ProjectTreeDrawer
+import com.codex.offlineide.ui.components.fileAccentColor
 import com.codex.offlineide.ui.screens.HomeDashboardScreen
 import com.codex.offlineide.ui.screens.SettingsAndAboutScreen
+import com.codex.offlineide.ui.theme.CodeXColors
 import com.codex.offlineide.ui.theme.CodeXTheme
 import com.codex.offlineide.ui.viewmodel.HomeUiState
+import com.codex.offlineide.ui.viewmodel.IdeViewModel
 import com.codex.offlineide.ui.viewmodel.SettingsViewModel
+import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 import java.io.File
 import java.io.FileInputStream
 import java.util.zip.ZipInputStream
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -36,6 +55,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -308,5 +328,157 @@ class CodeXIdeRobolectricTest {
                 repo.deleteProject(pyProj.id)
             }
         }
+    }
+
+    @Test
+    fun createFileAndCreateFolderDoNotCrashEvenWithSpacesNoExtOrSubfolders() {
+        runBlocking {
+            val app = ApplicationProvider.getApplicationContext<CodeXApplication>()
+            val repo = app.projectRepository
+            val javaTemplate = ProjectTemplates.templatesFor(ProjectLanguage.JAVA).first()
+            val proj = repo.createProject("CreateSafetyApp", ProjectLanguage.JAVA, javaTemplate)
+
+            val vm = IdeViewModel(app)
+            vm.loadProject(proj.id)
+            repeat(20) {
+                ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+                if (vm.state.value.project != null) return@repeat
+                delay(25L)
+            }
+            assertNotNull(vm.state.value.project)
+
+            val paths = listOf("Helper.java", "my notes.txt", "README", "utils/Sub Helper.java")
+            paths.forEach { rel ->
+                vm.createFile(rel)
+                repeat(40) {
+                    ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+                    val s = vm.state.value
+                    if (s.allFiles.any { it.relativePath == rel } && s.activeTabPath == rel) return@repeat
+                    delay(25L)
+                }
+                assertTrue("Tree missing $rel", vm.state.value.allFiles.any { it.relativePath == rel })
+                assertEquals(rel, vm.state.value.activeTabPath)
+            }
+
+            vm.createFolder("models/v2 folder")
+            repeat(20) {
+                ShadowLooper.runUiThreadTasksIncludingDelayedTasks()
+                if (vm.state.value.fileTree.any { it.relativePath == "models" }) return@repeat
+                delay(25L)
+            }
+            assertTrue(File(proj.rootPath, "models/v2 folder").isDirectory)
+            assertTrue(vm.state.value.fileTree.any { it.relativePath == "models" })
+
+            repo.deleteProject(proj.id)
+        }
+    }
+
+    @Test
+    fun projectTreeDrawerNewFileDialogConfirmsSafely() {
+        var createdPath: String? = null
+        composeRule.setContent {
+            CodeXTheme(settings = IdeSettings()) {
+                ProjectTreeDrawer(
+                    projectName = "Demo",
+                    tree = emptyList(),
+                    activeFilePath = null,
+                    onOpenFile = {},
+                    onCreateFile = { createdPath = it },
+                    onCreateFolder = {},
+                    onRenameEntry = { _, _ -> },
+                    onDuplicateEntry = {},
+                    onCopyOrMoveEntry = { _, _, _ -> },
+                    onDeleteEntry = {},
+                    onImportFile = {},
+                    onExportFile = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("tree_new_file_button").performClick()
+        composeRule.onNode(hasSetTextAction()).performTextInput("Helper.java")
+        composeRule.onNodeWithText("Confirm").performClick()
+        composeRule.waitForIdle()
+        assertEquals("Helper.java", createdPath)
+    }
+
+    @Test
+    fun syntaxHighlightColorSchemeAndFileAccentColorsUseCodeXColors() {
+        val darkScheme = CodeXEditorColorScheme(EditorThemeOption.CODEX_OBSIDIAN)
+        assertEquals(CodeXColors.PrimaryPurple.toArgb(), darkScheme.getColor(EditorColorScheme.KEYWORD))
+        assertEquals(CodeXColors.SuccessGreen.toArgb(), darkScheme.getColor(EditorColorScheme.LITERAL))
+        assertEquals(CodeXColors.TextMuted.toArgb(), darkScheme.getColor(EditorColorScheme.COMMENT))
+        assertEquals(CodeXColors.WarningAmber.toArgb(), darkScheme.getColor(EditorColorScheme.ANNOTATION))
+        assertNotEquals(
+            darkScheme.getColor(EditorColorScheme.TEXT_NORMAL),
+            darkScheme.getColor(EditorColorScheme.KEYWORD),
+        )
+
+        assertEquals(CodeXColors.PythonYellow, fileAccentColor("main.py"))
+        assertEquals(CodeXColors.JavaOrange, fileAccentColor("Helper.java"))
+        assertEquals(CodeXColors.HtmlCoral, fileAccentColor("index.html"))
+        assertEquals(CodeXColors.CssCyan, fileAccentColor("styles.css"))
+        assertEquals(CodeXColors.WarningAmber, fileAccentColor("app.js"))
+        assertEquals(CodeXColors.SuccessGreen, fileAccentColor("data.json"))
+    }
+
+    @Test
+    fun javaRuntimeExceptionAndConsoleBannerReportExactErrorLine() {
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val engine = JavaExecutionEngine(context)
+            val tempProject = File(context.cacheDir, "java_rt_err_${System.currentTimeMillis()}").apply {
+                deleteRecursively()
+                mkdirs()
+            }
+            File(tempProject, "Main.java").writeText(
+                """
+                public class Main {
+                    public static void main(String[] args) {
+                        int a = 5;
+                        int b = a / 0;
+                        System.out.println(b);
+                    }
+                }
+                """.trimIndent(),
+            )
+            val stderrBuffer = StringBuilder()
+            val bridge = ConsoleStreamBridge(
+                object : ExecutionOutputListener {
+                    override fun onStdout(text: String) {}
+                    override fun onStderr(text: String) { stderrBuffer.append(text) }
+                    override fun onWaitingForInput(waiting: Boolean, prompt: String) {}
+                },
+            )
+            val result = engine.compileAndRun(tempProject, "Main.java", bridge)
+            assertTrue(result.compileSuccess)
+            assertEquals(1, result.exitCode)
+            assertTrue("Expected runtime diagnostic line 4, got ${result.diagnostics}", result.diagnostics.any { it.line == 4 })
+            assertTrue("Expected 'Error on Line 4:' in stderr: $stderrBuffer", stderrBuffer.toString().contains("Error on Line 4:"))
+            tempProject.deleteRecursively()
+        }
+
+        var jumpedLine = -1
+        composeRule.setContent {
+            CodeXTheme(settings = IdeSettings()) {
+                ConsolePanel(
+                    lines = listOf(
+                        ConsoleLine(1L, "Error on Line 4: ArithmeticException: / by zero\n", ConsoleLineType.STDERR),
+                    ),
+                    summary = ExecutionSummary(status = CompilationStatus.ERROR, exitCode = 1),
+                    isWaitingForInput = false,
+                    inputPrompt = "",
+                    onRun = {},
+                    onStop = {},
+                    onClear = {},
+                    onSubmitInput = {},
+                    diagnostics = listOf(DiagnosticMarker("Main.java", 4, 1, "ArithmeticException: / by zero", true)),
+                    onJumpToLine = { jumpedLine = it },
+                )
+            }
+        }
+        composeRule.onNodeWithTag("console_error_banner").assertIsDisplayed()
+        composeRule.onNodeWithTag("console_error_banner").performClick()
+        composeRule.waitForIdle()
+        assertEquals(4, jumpedLine)
     }
 }

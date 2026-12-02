@@ -1,16 +1,22 @@
 package com.codex.offlineide
 
+import com.codex.offlineide.data.model.CodeLanguageScope
 import com.codex.offlineide.data.model.ProjectLanguage
 import com.codex.offlineide.data.templates.ProjectTemplates
 import com.codex.offlineide.engine.common.CodeFormatter
 import com.codex.offlineide.engine.common.ConsoleStreamBridge
+import com.codex.offlineide.engine.common.ErrorLineParser
 import com.codex.offlineide.engine.common.ExecutionOutputListener
 import com.codex.offlineide.engine.java.JavaFallbackInterpreter
+import com.codex.offlineide.ui.components.CodeXSyntaxHighlighter
+import com.codex.offlineide.ui.components.SyntaxTokenType
 import java.io.File
 import java.net.URLClassLoader
 import java.nio.charset.StandardCharsets
 import org.codehaus.janino.Compiler as JaninoCompiler
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -161,5 +167,128 @@ class CodeXCoreUnitTest {
         assertEquals("42", bridge.readInput("Number: "))
         bridge.requestStop()
         assertEquals(null, bridge.readInput("After stop: "))
+    }
+
+    @Test
+    fun syntaxHighlighterTokenizesAllRequiredLanguages() {
+        val pyTokens = CodeXSyntaxHighlighter.tokenize(
+            "# comment\ndef solve(x):\n    return \"ok\", 42\n",
+            CodeLanguageScope.PYTHON,
+        )
+        assertTrue(pyTokens.any { it.type == SyntaxTokenType.COMMENT })
+        assertTrue(pyTokens.any { it.type == SyntaxTokenType.KEYWORD })
+        assertTrue(pyTokens.any { it.type == SyntaxTokenType.STRING })
+        assertTrue(pyTokens.any { it.type == SyntaxTokenType.NUMBER })
+        assertTrue(pyTokens.any { it.type == SyntaxTokenType.FUNCTION })
+
+        val javaTokens = CodeXSyntaxHighlighter.tokenize(
+            "// note\npublic class Main { int n = 7; String s = \"hi\"; }",
+            CodeLanguageScope.JAVA,
+        )
+        assertTrue(javaTokens.any { it.type == SyntaxTokenType.COMMENT })
+        assertTrue(javaTokens.any { it.type == SyntaxTokenType.KEYWORD })
+        assertTrue(javaTokens.any { it.type == SyntaxTokenType.NUMBER })
+        assertTrue(javaTokens.any { it.type == SyntaxTokenType.STRING })
+        assertTrue(javaTokens.any { it.type == SyntaxTokenType.TYPE })
+
+        val htmlTokens = CodeXSyntaxHighlighter.tokenize(
+            "<!-- header -->\n<div class=\"card\">Hello</div>",
+            CodeLanguageScope.HTML,
+        )
+        assertTrue(htmlTokens.any { it.type == SyntaxTokenType.COMMENT })
+        assertTrue(htmlTokens.any { it.type == SyntaxTokenType.TAG })
+        assertTrue(htmlTokens.any { it.type == SyntaxTokenType.ATTRIBUTE })
+        assertTrue(htmlTokens.any { it.type == SyntaxTokenType.STRING })
+
+        val cssTokens = CodeXSyntaxHighlighter.tokenize(
+            "/* theme */\n.card { color: #A78BFA; padding: 16px; }",
+            CodeLanguageScope.CSS,
+        )
+        assertTrue(cssTokens.any { it.type == SyntaxTokenType.COMMENT })
+        assertTrue(cssTokens.any { it.type == SyntaxTokenType.ATTRIBUTE })
+        assertTrue(cssTokens.any { it.type == SyntaxTokenType.NUMBER })
+
+        val jsTokens = CodeXSyntaxHighlighter.tokenize(
+            "// js\nconst total = 99;\nconsole.log(\"done\");",
+            CodeLanguageScope.JAVASCRIPT,
+        )
+        assertTrue(jsTokens.any { it.type == SyntaxTokenType.COMMENT })
+        assertTrue(jsTokens.any { it.type == SyntaxTokenType.KEYWORD })
+        assertTrue(jsTokens.any { it.type == SyntaxTokenType.NUMBER })
+        assertTrue(jsTokens.any { it.type == SyntaxTokenType.STRING })
+
+        val jsonTokens = CodeXSyntaxHighlighter.tokenize(
+            "{\n  \"name\": \"CodeX\",\n  \"count\": 3,\n  \"ok\": true\n}",
+            CodeLanguageScope.JSON,
+        )
+        assertTrue(jsonTokens.any { it.type == SyntaxTokenType.ATTRIBUTE })
+        assertTrue(jsonTokens.any { it.type == SyntaxTokenType.STRING })
+        assertTrue(jsonTokens.any { it.type == SyntaxTokenType.NUMBER })
+        assertTrue(jsonTokens.any { it.type == SyntaxTokenType.KEYWORD })
+    }
+
+    @Test
+    fun errorLineParserExtractsJavaPythonAndFallbackMessagesSafely() {
+        val pyTrace = """
+            Traceback (most recent call last):
+              File "/data/user/0/proj/main.py", line 7, in <module>
+                print(1 / 0)
+            ZeroDivisionError: division by zero
+        """.trimIndent()
+        val parsedPy = ErrorLineParser.parseError(pyTrace, "main.py")
+        assertNotNull(parsedPy)
+        assertEquals(7, parsedPy?.line)
+        assertEquals("Error on Line 7: ZeroDivisionError: division by zero", parsedPy?.toDisplayLine())
+
+        val javaStack = """
+            java.lang.ArithmeticException: / by zero
+                at Main.main(Main.java:5)
+        """.trimIndent()
+        val parsedJava = ErrorLineParser.parseError(javaStack, "Main.java")
+        assertNotNull(parsedJava)
+        assertEquals(5, parsedJava?.line)
+        assertEquals("Error on Line 5: java.lang.ArithmeticException: / by zero", parsedJava?.toDisplayLine())
+
+        val noLine = ErrorLineParser.parseError("Fatal runtime failure without trace", "Main.java")
+        assertNotNull(noLine)
+        assertEquals(0, noLine?.line)
+        assertEquals("Fatal runtime failure without trace", noLine?.toDisplayLine())
+    }
+
+    @Test
+    fun javaFallbackInterpreterReportsErrorLineOnRuntimeException() {
+        val tempDir = File(System.getProperty("java.io.tmpdir"), "codex_interp_err_${System.currentTimeMillis()}").apply {
+            deleteRecursively()
+            mkdirs()
+        }
+        val mainJava = File(tempDir, "Main.java")
+        mainJava.writeText(
+            """
+            public class Main {
+                public static void main(String[] args) {
+                    int x = 10;
+                    int y = x / 0;
+                    System.out.println(y);
+                }
+            }
+            """.trimIndent(),
+        )
+
+        val stderr = StringBuilder()
+        val bridge = ConsoleStreamBridge(
+            object : ExecutionOutputListener {
+                override fun onStdout(text: String) {}
+                override fun onStderr(text: String) { stderr.append(text) }
+                override fun onWaitingForInput(waiting: Boolean, prompt: String) {}
+            },
+        )
+        val res = JavaFallbackInterpreter().execute(tempDir, listOf(mainJava), "Main.java", bridge)
+        assertFalse(res.success)
+        assertEquals(1, res.exitCode)
+        assertTrue(res.diagnostics.isNotEmpty())
+        assertEquals(4, res.diagnostics.first().line)
+        assertTrue(stderr.toString().contains("Error on Line 4:"))
+
+        tempDir.deleteRecursively()
     }
 }
