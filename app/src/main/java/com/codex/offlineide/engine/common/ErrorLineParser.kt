@@ -34,8 +34,12 @@ object ErrorLineParser {
         """^Error on Line (\d+):\s*(.+)$""",
     )
 
+    private val ansiStripRegex = Regex(
+        """\u001B\[[0-9;?]*[@A-Za-z~]|\u009B[0-9;?]*[@A-Za-z~]|\u001B\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\u001B""",
+    )
+
     fun parseError(errorText: String?, fallbackFile: String = ""): ParsedErrorInfo? {
-        val raw = errorText?.trim().orEmpty()
+        val raw = errorText?.let { ansiStripRegex.replace(it, "") }?.trim().orEmpty()
         if (raw.isEmpty()) return null
 
         val lines = raw.lines().map { it.trimEnd() }.filter { it.isNotBlank() }

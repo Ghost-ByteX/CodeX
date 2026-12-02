@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -233,6 +234,50 @@ fun ConsolePanel(
             }
         }
 
+        val stdoutColor = MaterialTheme.colorScheme.onSurface
+        val systemColor = MaterialTheme.colorScheme.onSurfaceVariant
+
+        val renderedLines = remember(lines, stdoutColor, systemColor) {
+            var stdoutState = AnsiStyleState()
+            var stderrState = AnsiStyleState()
+            lines.map { line ->
+                val rawText = line.text.trimEnd('\n')
+                when (line.type) {
+                    ConsoleLineType.STDOUT -> {
+                        val (annotated, nextState) = AnsiOutputParser.parseLine(
+                            text = rawText,
+                            defaultColor = stdoutColor,
+                            initialState = stdoutState,
+                        )
+                        stdoutState = nextState
+                        annotated
+                    }
+                    ConsoleLineType.STDERR -> {
+                        val (annotated, nextState) = AnsiOutputParser.parseLine(
+                            text = rawText,
+                            defaultColor = CodeXColors.ErrorRose,
+                            initialState = stderrState,
+                        )
+                        stderrState = nextState
+                        annotated
+                    }
+                    ConsoleLineType.SYSTEM -> {
+                        stdoutState = AnsiStyleState()
+                        stderrState = AnsiStyleState()
+                        AnsiOutputParser.parseToAnnotatedString(rawText, systemColor)
+                    }
+                    ConsoleLineType.INPUT -> {
+                        AnsiOutputParser.parseToAnnotatedString(rawText, CodeXColors.AccentBlue)
+                    }
+                    ConsoleLineType.SUCCESS -> {
+                        stdoutState = AnsiStyleState()
+                        stderrState = AnsiStyleState()
+                        AnsiOutputParser.parseToAnnotatedString(rawText, CodeXColors.SuccessGreen)
+                    }
+                }
+            }
+        }
+
         // Scrollable console output
         LazyColumn(
             state = listState,
@@ -251,24 +296,25 @@ fun ConsolePanel(
                     )
                 }
             } else {
-                items(lines, key = { it.id }) { line ->
-                    val rawText = line.text.trimEnd('\n')
+                itemsIndexed(lines, key = { _, item -> item.id }) { index, line ->
+                    val renderedText = renderedLines[index]
+                    val plainText = renderedText.text
                     val isErrorLineHighlight = line.type == ConsoleLineType.STDERR &&
-                        rawText.startsWith("Error on Line ")
+                        plainText.startsWith("Error on Line ")
                     val lineNumberHint = if (isErrorLineHighlight) {
-                        Regex("""^Error on Line (\d+):""").find(rawText)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        Regex("""^Error on Line (\d+):""").find(plainText)?.groupValues?.getOrNull(1)?.toIntOrNull()
                     } else {
                         null
                     }
                     val textColor = when (line.type) {
-                        ConsoleLineType.STDOUT -> MaterialTheme.colorScheme.onSurface
+                        ConsoleLineType.STDOUT -> stdoutColor
                         ConsoleLineType.STDERR -> CodeXColors.ErrorRose
-                        ConsoleLineType.SYSTEM -> MaterialTheme.colorScheme.onSurfaceVariant
+                        ConsoleLineType.SYSTEM -> systemColor
                         ConsoleLineType.INPUT -> CodeXColors.AccentBlue
                         ConsoleLineType.SUCCESS -> CodeXColors.SuccessGreen
                     }
                     Text(
-                        text = rawText,
+                        text = renderedText,
                         fontFamily = JetBrainsMonoFamily,
                         fontSize = 12.5.sp,
                         lineHeight = 18.sp,

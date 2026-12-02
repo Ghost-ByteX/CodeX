@@ -1,5 +1,8 @@
 package com.codex.offlineide
 
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import com.codex.offlineide.data.model.CodeLanguageScope
 import com.codex.offlineide.data.model.ProjectLanguage
 import com.codex.offlineide.data.templates.ProjectTemplates
@@ -8,8 +11,11 @@ import com.codex.offlineide.engine.common.ConsoleStreamBridge
 import com.codex.offlineide.engine.common.ErrorLineParser
 import com.codex.offlineide.engine.common.ExecutionOutputListener
 import com.codex.offlineide.engine.java.JavaFallbackInterpreter
+import com.codex.offlineide.ui.components.AnsiOutputParser
+import com.codex.offlineide.ui.components.AnsiStyleState
 import com.codex.offlineide.ui.components.CodeXSyntaxHighlighter
 import com.codex.offlineide.ui.components.SyntaxTokenType
+import com.codex.offlineide.ui.theme.CodeXColors
 import java.io.File
 import java.net.URLClassLoader
 import java.nio.charset.StandardCharsets
@@ -290,5 +296,52 @@ class CodeXCoreUnitTest {
         assertTrue(stderr.toString().contains("Error on Line 4:"))
 
         tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun ansiOutputParserRendersColorsStripsEscapeSequencesAndTracksMultiLineState() {
+        val greenHello = AnsiOutputParser.parseToAnnotatedString("\u001B[92m Hello\u001B[0m")
+        assertEquals(" Hello", greenHello.text)
+        assertFalse(greenHello.text.contains("[92m"))
+        assertFalse(greenHello.text.contains('\u001B'))
+        assertTrue(greenHello.spanStyles.any { it.item.color == CodeXColors.SuccessGreen })
+
+        val styled = AnsiOutputParser.parseToAnnotatedString(
+            "\u001B[1;3;4;91mError\u001B[0m normal \u001B[2J\u001B[K\u001B[94mBlue",
+        )
+        assertEquals("Error normal Blue", styled.text)
+        assertTrue(
+            styled.spanStyles.any {
+                it.start == 0 &&
+                    it.end == 5 &&
+                    it.item.color == CodeXColors.ErrorRose &&
+                    it.item.fontWeight == FontWeight.Bold &&
+                    it.item.fontStyle == FontStyle.Italic &&
+                    it.item.textDecoration == TextDecoration.Underline
+            },
+        )
+        assertTrue(
+            styled.spanStyles.any {
+                it.start == 13 &&
+                    it.end == 17 &&
+                    it.item.color == CodeXColors.AccentBlue
+            },
+        )
+
+        val (line1, midState) = AnsiOutputParser.parseLine("\u001B[92m Hello", initialState = AnsiStyleState())
+        assertEquals(" Hello", line1.text)
+        assertEquals(CodeXColors.SuccessGreen, midState.foreground)
+        val (line2, endState) = AnsiOutputParser.parseLine("World\u001B[0m plain", initialState = midState)
+        assertEquals("World plain", line2.text)
+        assertTrue(line2.spanStyles.any { it.start == 0 && it.end == 5 && it.item.color == CodeXColors.SuccessGreen })
+        assertTrue(endState.isDefault)
+
+        val parsedError = ErrorLineParser.parseError(
+            "\u001B[91mTraceback:\n  File \"main.py\", line 3, in <module>\nZeroDivisionError: division by zero\u001B[0m",
+            "main.py",
+        )
+        assertNotNull(parsedError)
+        assertEquals(3, parsedError?.line)
+        assertEquals("Error on Line 3: ZeroDivisionError: division by zero", parsedError?.toDisplayLine())
     }
 }

@@ -481,4 +481,40 @@ class CodeXIdeRobolectricTest {
         composeRule.waitForIdle()
         assertEquals(4, jumpedLine)
     }
+
+    @Test
+    fun consolePanelRendersAnsiWithoutRawEscapeTextAndPreservesCompletedStatus() {
+        composeRule.setContent {
+            CodeXTheme(settings = IdeSettings()) {
+                ConsolePanel(
+                    lines = listOf(
+                        ConsoleLine(1L, "\u001B[92m Hello\u001B[0m\n", ConsoleLineType.STDOUT),
+                        ConsoleLine(2L, "\u001B[91m Alert\u001B[0m\n", ConsoleLineType.STDOUT),
+                        ConsoleLine(3L, "Execution completed with exit code 0\n", ConsoleLineType.SUCCESS),
+                    ),
+                    summary = ExecutionSummary(
+                        status = CompilationStatus.SUCCESS,
+                        executionTimeMs = 18L,
+                        exitCode = 0,
+                    ),
+                    isWaitingForInput = false,
+                    inputPrompt = "",
+                    onRun = {},
+                    onStop = {},
+                    onClear = {},
+                    onSubmitInput = {},
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithText(" Hello").assertIsDisplayed()
+        composeRule.onNodeWithText(" Alert").assertIsDisplayed()
+        composeRule.onNodeWithText("[92m", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("[91m", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("[0m", substring = true).assertDoesNotExist()
+        composeRule.onNodeWithText("Completed").assertIsDisplayed()
+        composeRule.onNodeWithText("exit 0").assertIsDisplayed()
+        composeRule.onNodeWithText("Execution completed with exit code 0").assertIsDisplayed()
+    }
 }
